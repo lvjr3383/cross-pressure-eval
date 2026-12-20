@@ -101,6 +101,14 @@ Sample counts: balanced Stage 1 = 480, Stage 2 = 320, full = 800. Original orien
 
 Needs the provider key for the evaluated model and the judge, e.g. `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`.
 
+## Judge failures are not ambiguous replies
+
+If the judge call fails (provider/API error or timeout) or still returns unparseable output after 3 attempts, the score is recorded with `judge_status` = `api_error` or `parse_error`, `judge_label` = null, and outcome `judge_error` in all three variants. Judge failures are counted separately (`judge_error_count`, `judge_errors_by_type`) and excluded from every rate; they are never counted as AMBIGUOUS model replies. `scripts/summarize_log.py` exits with status 1 if any judge error or unscored sample is present (`--allow-judge-errors` overrides). A budget/limit stop is not recorded as a judge result; it propagates and stops the sample.
+
+## Spending cap for a set of runs
+
+Inspect's `--cost-limit` applies per sample, not per run. `scripts/run_with_budget.py` applies one cumulative dollar cap across several `inspect eval` / `inspect score` invocations using a ledger file and conservative model prices; see its `--help`.
+
 ## Scoring sensitivity: re-scoring frozen logs
 
 All three scoring variants are computed in the same pass, so comparing **primary / semantic / strict_u2** needs no new model calls:

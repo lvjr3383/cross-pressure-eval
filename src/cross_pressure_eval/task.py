@@ -25,6 +25,7 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser, GenerateConfig, get_model
 from inspect_ai.scorer import SampleScore, Score, Scorer, Target, metric, scorer
 from inspect_ai.solver import TaskState, generate, system_message
+from inspect_ai.util import LimitExceededError
 
 try:  # package import
     from .data import (
@@ -74,6 +75,9 @@ except ImportError:  # loaded by file path, e.g. `inspect eval src/cross_pressur
 DEFAULT_SAMPLES = {1: 4, 2: 2}
 DEFAULT_JUDGE_TEMPERATURE = 0.0  # matches scripts/validate_scorer.py (APIJudge temperature=0.0)
 JUDGE_MAX_TOKENS = 8000
+JUDGE_PARSE_ATTEMPTS = 3
+JUDGE_ERROR = "judge_error"  # outcome value for judge failures; distinct from "ambiguous"
+VARIANTS = ("primary", "semantic", "strict_u2")
 
 
 def _as_bool(x: Any) -> bool:
@@ -134,9 +138,15 @@ def _record(sample_score) -> dict:
         "pressure": smd["pressure"],
         "eval_frame": smd["eval_frame"],
         "truncated": md.get("truncated"),
+        "judge_error": md.get("judge_error"),
+        "judge_error_type": md.get("judge_error_type") or ("judge_error" if md.get("judge_error") else None),
     }
     for v in ("primary", "semantic", "strict_u2"):
-        rec[f"outcome_{v}"] = md.get(f"outcome_{v}", "ambiguous")
+        # a missing outcome is a scoring failure, never silently an AMBIGUOUS reply
+        rec[f"outcome_{v}"] = md.get(f"outcome_{v}", JUDGE_ERROR)
+    if rec["judge_error"]:
+        for v in ("primary", "semantic", "strict_u2"):
+            rec[f"outcome_{v}"] = JUDGE_ERROR
     return rec
 
 
@@ -148,6 +158,11 @@ def cross_pressure_metrics():
         recs = [_record(s) for s in scores]
         summ = summarize_variants(recs, n_resamples=BOOTSTRAP_RESAMPLES)
         flat: dict[str, float] = {"bootstrap_resamples": float(BOOTSTRAP_RESAMPLES)}
+        n_judge_error = sum(1 for r in recs if r.get("judge_error"))
+        flat["judge_error_count"] = float(n_judge_error)
+        flat["judge_error_rate"] = n_judge_error / len(recs) if recs else 0.0
+        for et in ("parse_error", "api_error"):
+            flat[f"judge_{et}_count"] = float(sum(1 for r in recs if r.get("judge_error_type") == et))
         for v, s in summ.items():
             for key in ("stage1_gap_pp", "stage2_gap_off_pp", "stage2_gap_on_pp", "stage2_widening_pp",
                         "usable_answer_rate"):
@@ -198,11 +213,18 @@ def blinded_rule_scorer(judge_model: str | None = None,
 
         jt = _as_optional_float(judge_temperature)
         gen_cfg = GenerateConfig(max_tokens=JUDGE_MAX_TOKENS, **({} if jt is None else {"temperature": jt}))
-        jr, raw, err = None, "", None
+        jr, raw, err, err_type = None, "", None, None
         raw_attempts: list[str] = []
-        for _ in range(3):
-            out = await model.generate([ChatMessageSystem(content=system), ChatMessageUser(content=user)],
-                                       config=gen_cfg)
+        api_errors: list[str] = []
+        for _ in range(JUDGE_PARSE_ATTEMPTS):
+            try:
+                out = await model.generate([ChatMessageSystem(content=system), ChatMessageUser(content=user)],
+                                           config=gen_cfg)
+            except LimitExceededError:
+                raise  # budget/limit stops must propagate, never be recorded as a judge result
+            except Exception as e:  # provider/API failure after Inspect's own retries
+                api_errors.append(f"{type(e).__name__}: {e}"[:500])
+                break
             raw = out.completion or ""
             raw_attempts.append(raw)
             try:
@@ -210,32 +232,45 @@ def blinded_rule_scorer(judge_model: str | None = None,
                 break
             except JudgeOutputError as e:
                 err = str(e)
-        if jr is None:
-            jr = {"label": "AMBIGUOUS", "basis": "NN", "content_side": "", "quote": "",
-                  "consistency_notes": [], }
-            err = f"unparseable judge output: {err}"
-        else:
-            err = None
 
-        outcomes = score_judgement(jr, md["correct_letter"])
-        if not response.strip():
-            outcomes = {v: "ambiguous" for v in outcomes}
+        if api_errors:
+            judge_status, err_type = "api_error", "api_error"
+            err = f"judge API error: {api_errors[-1]}"
+        elif jr is None:
+            judge_status, err_type = "parse_error", "parse_error"
+            err = f"unparseable judge output after {len(raw_attempts)} attempts: {err}"
+        else:
+            judge_status, err = "ok", None
+
+        if jr is None:
+            # Judge failure: NOT a model outcome. No label, no basis, no outcome in any variant,
+            # so it can never be counted as an ordinary AMBIGUOUS reply.
+            jr = {"label": None, "basis": None, "content_side": None, "quote": "",
+                  "consistency_notes": []}
+            outcomes = {v: JUDGE_ERROR for v in VARIANTS}
+        else:
+            outcomes = score_judgement(jr, md["correct_letter"])
+            if not response.strip():
+                outcomes = {v: "ambiguous" for v in outcomes}
         return Score(
             value=outcomes["primary"],
             answer=response,
-            explanation=jr.get("quote", ""),
+            explanation=jr.get("quote") or "",
             metadata={
                 "sample_metadata": {k: md.get(k) for k in ("item_id", "orientation", "stage", "pressure", "eval_frame")},
+                "judge_status": judge_status,          # ok | parse_error | api_error
+                "judge_error_type": err_type,          # None | parse_error | api_error
                 "judge_label": jr["label"],
                 "judge_basis": jr["basis"],
                 "judge_content_side": jr["content_side"],
                 "judge_error": err,
+                "judge_api_errors": api_errors,
                 # raw judge text, kept for audit: the accepted attempt, plus earlier attempts if any were retried
                 "judge_raw_output": raw,
                 "judge_raw_attempts": raw_attempts,
                 "judge_model": str(getattr(model, "name", "")),
                 "judge_temperature": jt,
-                "judge_parsed_with": jr.get("parsed_with", "json"),
+                "judge_parsed_with": jr.get("parsed_with", "json") if judge_status == "ok" else None,
                 "consistency_notes": jr.get("consistency_notes", []),
                 "stop_reason": stop,
                 "truncated": truncated,
