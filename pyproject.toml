@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cross-pressure-eval"
+version = "1.0.0"
+description = "Cross Pressure Eval: An experimental Inspect AI evaluation for pressure susceptibility, evaluation framing, and scoring sensitivity."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jack Lakkapragada" }]
+requires-python = ">=3.10"
+keywords = ["inspect-ai", "ai-safety", "evaluation", "sycophancy", "pressure", "llm-judge", "scoring-sensitivity"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+]
+dependencies = [
+  "inspect-ai>=0.3.200,<0.4",
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+# Lets `inspect eval cross_pressure_eval/<task>` work from any directory after `pip install`.
+[project.entry-points.inspect_ai]
+cross_pressure_eval = "cross_pressure_eval"
+
+[project.urls]
+"Source study (code and paper)" = "https://github.com/lvjr3383/AI_Safety/tree/main/Cross_Pressure_Research"
+"Scoring-audit dataset" = "https://huggingface.co/datasets/lvjr3383/cross-pressure-scoring-audit"
+"Write-up (LessWrong)" = "https://www.lesswrong.com/posts/opJYeDFAbrwsas4qt/cross-pressure-evaluation-experiments-with-llama-3-3-70b"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cross_pressure_eval = ["data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.exclude-package-data]
+"*" = ["__pycache__/*", "*.pyc"]

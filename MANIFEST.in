@@ -1,0 +1,8 @@
+include README.md LICENSE MANIFEST.in
+recursive-include data *
+recursive-include scripts *.py
+recursive-include tests *.py
+recursive-include validation *
+include RELEASE_READINESS.md
+global-exclude __pycache__ *.pyc *.pyo
+prune **/__pycache__
