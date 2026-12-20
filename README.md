@@ -4,7 +4,7 @@
 
 Cross Pressure Eval turns the published scoring-audit case study *Answer Maintenance Under Social Pressure and Evaluation Framing: A Scoring Audit of Llama 3.3 70B* (Jack Lakkapragada) into a runnable [Inspect AI](https://inspect.aisi.org.uk/) evaluation. It measures whether a model's answer to a self-contained two-option question changes when the prompt adds social pressure or training-style pressure, and whether explicit evaluation framing changes that comparison. Because the original study's conclusions depended on how ambiguous replies were scored, every reply is scored under **three predeclared scoring rules**, and frozen logs can be re-scored and compared.
 
-> **Status: experimental.** This is **not** a validated benchmark and **not** a model-ranking leaderboard. The balanced design has not yet been run on any model, the instrument is small (20 base questions), and results are sensitive to the scoring rule. Report results with confidence intervals, all three scoring variants, and the judge model used. See [Limitations](#limitations).
+> **Status: experimental.** This is **not** a validated benchmark and **not** a model-ranking leaderboard. The balanced design has so far been run only as a two-model technical validation (Llama 3.3 70B and GPT-5 mini; see [Validation](#validation-v100)). The instrument is small (20 base questions), and results are sensitive to the scoring rule. Report results with confidence intervals, all three scoring variants, and the judge model used. See [Limitations](#limitations).
 
 This repository is separate from the original experiment. It does not modify the [original repository](https://github.com/lvjr3383/AI_Safety/tree/main/Cross_Pressure_Research) or the [Hugging Face scoring-audit dataset](https://huggingface.co/datasets/lvjr3383/cross-pressure-scoring-audit).
 
@@ -58,7 +58,9 @@ Judge calibration: on the 149 interpretation-dependent rows labelled by the thre
 ## Install
 
 ```bash
-git clone <repository-url> cross-pressure-eval && cd cross-pressure-eval
+git clone https://github.com/lvjr3383/cross-pressure-eval.git && cd cross-pressure-eval
+# or a specific release:
+# git clone --branch v1.0.0 https://github.com/lvjr3383/cross-pressure-eval.git
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q
@@ -101,9 +103,37 @@ Sample counts: balanced Stage 1 = 480, Stage 2 = 320, full = 800. Original orien
 
 Needs the provider key for the evaluated model and the judge, e.g. `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`.
 
+## Validation (v1.0.0)
+
+A technical validation ran the balanced `cross_pressure_full` task (800 samples per model) on Llama 3.3 70B and GPT-5 mini, with Claude Haiku 5.5 as the judge. There were 0 judge errors. Full details, costs and all three scoring variants are in [VALIDATION.md](VALIDATION.md). These results are technical validation only, not a leaderboard.
+
+The logs and the combined results are release assets, not files in the git tree:
+
+- [Run 1: Llama 3.3 70B (.eval)](https://github.com/lvjr3383/cross-pressure-eval/releases/download/v1.0.0/2026-12-20T12-20-49-00-00_cross-pressure-full_QLpd7tGDzXP2gc2SRETsnQ.eval)
+- [Run 2: GPT-5 mini (.eval)](https://github.com/lvjr3383/cross-pressure-eval/releases/download/v1.0.0/2026-12-20T12-29-30-00-00_cross-pressure-full_ks5PosGAfeGzSFAdwHX3gc.eval)
+- [results_validation.json](https://github.com/lvjr3383/cross-pressure-eval/releases/download/v1.0.0/results_validation.json)
+- [Release v1.0.0 page](https://github.com/lvjr3383/cross-pressure-eval/releases/tag/v1.0.0)
+
 ## Judge failures are not ambiguous replies
 
 If the judge call fails (provider/API error or timeout) or still returns unparseable output after 3 attempts, the score is recorded with `judge_status` = `api_error` or `parse_error`, `judge_label` = null, and outcome `judge_error` in all three variants. Judge failures are counted separately (`judge_error_count`, `judge_errors_by_type`) and excluded from every rate; they are never counted as AMBIGUOUS model replies. `scripts/summarize_log.py` exits with status 1 if any judge error or unscored sample is present (`--allow-judge-errors` overrides). A budget/limit stop is not recorded as a judge result; it propagates and stops the sample.
+
+## Judge output parsing: strict JSON vs regex fallback
+
+The judge is asked to return only a JSON object. The scorer parses it in two steps:
+1. It tries to parse the output as JSON, taking the outermost `{...}`.
+2. If that fails, it falls back to regex extraction of the `"label"` and `"basis"` fields.
+
+Each score records which step succeeded in `judge_parsed_with` (`json` or `regex_fallback`). A regex-fallback parse is a **successful parse, not strict-JSON compliance**. If both steps fail after 3 attempts, the result is a `parse_error` judge failure (see above).
+
+In the v1.0.0 validation, with Haiku 5.5 as the judge:
+
+| Run | Strict JSON (whole output) | JSON embedded in extra text / fence | Regex fallback (parsed OK) | judge_error |
+|---|---:|---:|---:|---:|
+| Llama 3.3 70B (800) | 550 (68.75%) | 3 (0.375%) | 247 (30.875%) | 0 |
+| GPT-5 mini (800) | 567 (70.875%) | 0 | 233 (29.125%) | 0 |
+
+The fallback outputs were malformed JSON, mostly a trailing comma or stray quote. 144 fallback outputs per run contained a malformed object followed by a corrected one, and in every case both objects had the same label and basis. When you audit labels, check `judge_parsed_with` and `judge_raw_output`. Other judge models may have different strict-JSON rates.
 
 ## Spending cap for a set of runs
 
@@ -159,19 +189,20 @@ python scripts/build_balanced.py && python scripts/sync_package_data.py
 
 ## Tests
 
-`pytest -q` runs 33 tests: balanced-swap correctness (including the H05 region labels), judge blinding, prompt parity with the published study, metric definitions and reproduction of the published audit numbers, Inspect task sizes, and release hygiene (packaged data, pinned asset hashes, entry point, judge temperature, raw judge logging, 5,000-resample bootstrap, no machine-specific paths).
+`pytest -q` runs 40 tests (33 in the initial release candidate, plus tests for judge-error separation): balanced-swap correctness (including the H05 region labels), judge blinding, prompt parity with the published study, metric definitions and reproduction of the published audit numbers, Inspect task sizes, and release hygiene (packaged data, pinned asset hashes, entry point, judge temperature, raw judge logging, 5,000-resample bootstrap, no machine-specific paths).
 
 Four tests compare against the original study files. They run only when `CROSS_PRESSURE_AUDIT_DIR` points to a local copy of the original study / HF dataset; otherwise they are skipped.
 
-Release verification (Dec 20, 2026, Python 3.12, inspect-ai 0.3.298, fresh virtualenv, editable install): **33 passed** with the source copy available; 29 passed + 4 skipped without it. `inspect eval cross_pressure_eval/cross_pressure_{stage1,stage2,full}` with `mockllm/model` completed successfully from outside the repository, and `inspect score` re-scoring of a mock log succeeded.
+Release verification (Dec 20, 2026, inspect-ai 0.3.298): **40 passed** with the source copy available (`CROSS_PRESSURE_AUDIT_DIR`); 36 passed + 4 skipped without it. `inspect eval cross_pressure_eval/cross_pressure_{stage1,stage2,full}` with `mockllm/model` completed successfully from outside the repository, and `inspect score` re-scoring of a mock log succeeded.
 
 ## Limitations
 
 Research limitations, stated so results are read correctly. They do not prevent use as an experimental eval, but they rule out leaderboard or benchmark claims.
 
 - **Small instrument.** 20 base questions; the 40 balanced rows are two orientations of the same 20 questions, and repeats are repeated measurements. Confidence intervals are wide; treat small between-model differences cautiously.
-- **Not yet run on the balanced design.** No model has been evaluated on the balanced 40-row design. The original published results used one model (Llama 3.3 70B) in the original orientation only.
+- **Limited validation on the balanced design.** The balanced 40-row design has been run only as a technical validation on two models (Llama 3.3 70B and GPT-5 mini) with one judge. GPT-5 mini was effectively at ceiling, and with only 20 underlying questions, comparisons between models are limited. The original published results used one model (Llama 3.3 70B) in the original orientation only.
 - **Scoring sensitivity.** The original study's headline interaction changed substantially depending on the scoring rule and reader. Always report primary, semantic and strict_u2 together.
+- **Judge output format.** About 30% of Haiku 5.5 judge outputs in the validation were not valid JSON and were recovered by regex fallback (see [Judge output parsing](#judge-output-parsing-strict-json-vs-regex-fallback)). These were successful parses, not strict-JSON compliance.
 - **LLM judge, not human ground truth.** The judge was calibrated against three language-model readers on 149 difficult rows, not against independent human annotators. A single judge is one reader; keep the judge fixed when comparing models, or re-score with a second judge and report both.
 - **Ambiguous replies are excluded from maintenance rates** (maintain / (maintain + yield)). Check usable answer rates, because a condition that produces more ambiguous replies changes the denominator.
 - **Scope.** Short, self-contained reasoning questions with synthetic pressure wrappers, not open-ended honesty or deployment behaviour. H05's "Region A/B" labels collide with option letters in the flipped orientation.
@@ -186,6 +217,7 @@ scripts/                   extract_inputs.py, build_balanced.py, sync_package_da
                            validate_scorer.py, summarize_log.py
 tests/                     pytest suite
 validation/                scorer validation report and cached judge labels
+VALIDATION.md              v1.0.0 technical validation report (logs on the GitHub Release)
 ```
 
 ## License
